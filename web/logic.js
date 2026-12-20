@@ -257,3 +257,14 @@ export function createOutputSink(write, acknowledge) {
 export const terminalSubscription = () => ({
   type: "protoagent:subscribe", patterns: ["terminal.#"], background: false,
 });
+
+// Let the server read the shell's live cwd. If a second tab opens before the
+// first handshake finishes, follow the same source session as the pending one.
+export function cwdSource(pane, session = "", saved = {}) {
+  // Only an interrupted launch needs a saved source. An existing shell keeps
+  // its own directory, independent of which tab happens to restore first.
+  if (typeof session === "string" && session.startsWith("pending:") && typeof saved[session] === "string") {
+    return saved[session];
+  }
+  return session ? null : pane?.sessionId || pane?.cwdFrom || null;
+}

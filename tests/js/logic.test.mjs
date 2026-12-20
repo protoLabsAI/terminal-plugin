@@ -2,7 +2,7 @@
 // tests/test_js.py when node is on PATH).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { terminalSubscription, createOutputSink, comboOf, keyAction, buildTheme, contrast, tabLabel, clampFont, hex, mix } from "../../web/logic.js";
+import { cwdSource, terminalSubscription, createOutputSink, comboOf, keyAction, buildTheme, contrast, tabLabel, clampFont, hex, mix } from "../../web/logic.js";
 
 const ev = (key, mods = {}) => ({ key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...mods });
 const MAC = true, LINUX = false;
@@ -171,4 +171,19 @@ test("the terminal subscription releases the iframe on dismissal", () => {
   assert.deepEqual(terminalSubscription(), {
     type: "protoagent:subscribe", patterns: ["terminal.#"], background: false,
   });
+});
+
+test("new tabs and splits inherit the live shell, even across rapid opens", () => {
+  assert.equal(cwdSource(null), null);
+  assert.equal(cwdSource({ title: "/not/a/directory" }), null);
+  assert.equal(cwdSource({ sessionId: "focused", cwdFrom: "parent" }), "focused");
+  assert.equal(cwdSource({ sessionId: null, cwdFrom: "parent" }), "parent");
+});
+
+test("restore directory sources only for interrupted launches", () => {
+  const saved = { "pending:a": "source", existing: "wrong" };
+  assert.equal(cwdSource(null, "pending:a", saved), "source");
+  assert.equal(cwdSource(null, "pending:b", saved), null);
+  assert.equal(cwdSource({ sessionId: "other" }, "existing", saved), null);
+  assert.equal(cwdSource(null, 42, saved), null);
 });

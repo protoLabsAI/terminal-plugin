@@ -332,16 +332,18 @@ def test_a_dropped_socket_detaches_and_reattach_replays(client, _fresh_manager):
         _read_until(ws, "after_reattach")  # and it is the same live shell
 
 
-def test_a_split_starts_in_the_source_panes_cwd(client, tmp_path):
+def test_new_tabs_and_splits_start_in_the_source_panes_live_cwd(client, tmp_path):
     import os
 
     c = client({"shell": "/bin/sh", "login_shell": False})
     with c.websocket_connect("/plugins/terminal/ws") as a:
         src = _auth(a)["session"]
+        tmp_path = tmp_path / "live directory"
+        tmp_path.mkdir()
         # The marker is split by '' so it survives the shell but is absent from the pty's
         # echo of the typed line — otherwise _read_until matches the echo and races the cd,
         # letting the split's cwd probe read home before the chdir lands (flaky).
-        a.send_json({"type": "input", "data": f"cd {tmp_path} && echo moved''_ok\n"})
+        a.send_json({"type": "input", "data": f"cd '{tmp_path}' && echo moved''_ok\n"})
         _read_until(a, "moved_ok\r")
         with c.websocket_connect("/plugins/terminal/ws") as b:
             b.send_json({"type": "auth", "token": "", "cwd_from": src})

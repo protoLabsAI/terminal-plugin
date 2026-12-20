@@ -365,7 +365,7 @@ async def _bridge(ws, hello: dict, conf) -> None:
     if sess is not None and sess.pty.pid:
         here = await asyncio.to_thread(cwd_of, sess.pty.pid)
     elif sess is None:
-        # A split pane starts where the pane it split from is (its shell's live cwd).
+        # New tabs and splits inherit the source shell's live working directory.
         source = MANAGER.get(str(hello.get("cwd_from") or ""))
         if source is not None and source.pty.pid:
             parent_cwd = await asyncio.to_thread(cwd_of, source.pty.pid)

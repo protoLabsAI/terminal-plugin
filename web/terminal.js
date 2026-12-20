@@ -8,7 +8,7 @@
 // the view can unmount entirely, restore its saved layout and reattach on reopen.
 // An in-place reconnect only needs the missing bytes. Closing a pane or tab ends its shells.
 
-import { terminalSubscription, keyAction, buildTheme, tabLabel, clampFont, authCredential, createUpgradeQueue, createOutputSink } from "./logic.js";
+import { cwdSource, terminalSubscription, keyAction, buildTheme, tabLabel, clampFont, authCredential, createUpgradeQueue, createOutputSink } from "./logic.js";
 import { leaf, panesOf, split, remove, neighbor, resize, mapPanes, validate } from "./layout.js";
 
 const IS_MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent || "");
@@ -86,6 +86,8 @@ export function boot({ kit, BASE, CFG, xt }) {
     lsSet(STORE, JSON.stringify({
       active: tabs.findIndex((t) => t.id === activeTabId),
       focused: focused(),
+      // A view can disappear before a new tab has even sent its auth frame.
+      cwdSources: Object.fromEntries([...panes.values()].filter((p) => p.cwdFrom).map((p) => [p.launch, p.cwdFrom])),
       tabs: tabs.map((t) => ({
         name: t.name, customName: t.customName || null,
         // Keep a launch ID until the server returns its session ID. Dismissing
@@ -105,6 +107,7 @@ export function boot({ kit, BASE, CFG, xt }) {
       // v0.5–0.7 saved one session per tab; v0.8+ saves a layout tree.
       layout: (t && validate(t.layout)) || leaf((t && t.session) || ""),
       activeIndex: (t && t.activeIndex) || 0,
+      cwdSources: raw.cwdSources || {},
       titles: (t && t.titles && typeof t.titles === "object") ? t.titles : {},
     }));
     out.active = raw.active;
@@ -558,7 +561,8 @@ export function boot({ kit, BASE, CFG, xt }) {
   }
 
   // ── tabs ──────────────────────────────────────────────────────────────────────
-  function newTab({ name, customName = null, layout = null, activeIndex = 0, focus = true, titles = {} } = {}) {
+  function newTab({ name, customName = null, layout = null, activeIndex = 0, focus = true, titles = {}, cwdSources = {} } = {}) {
+    const source = layout ? null : activePane();
     const id = "t" + (++tabSeq);
     const el = document.createElement("div"); el.className = "tabbody"; el.dataset.id = id; $("terms").appendChild(el);
     // Named by where its shell starts ("~"), not "Terminal N" — so there's no flash of a
@@ -567,7 +571,7 @@ export function boot({ kit, BASE, CFG, xt }) {
     tabs.push(t);
     // The saved tree carries session ids; swap each for a live pane attached to it.
     t.root = mapPanes(layout || leaf(""), (sid) => {
-      const p = newPane(id, { session: sid });
+      const p = newPane(id, { session: sid, cwdFrom: cwdSource(source, sid, cwdSources) });
       if (sid && typeof titles[sid] === "string") p.title = titles[sid];
       return p.id;
     }) || leaf(newPane(id).id);
@@ -601,7 +605,7 @@ export function boot({ kit, BASE, CFG, xt }) {
     const t = activeTab(), from = activePane(); if (!t || !from) return;
     document.body.classList.remove("focused");
     // The new shell starts where the pane it split from is (the server resolves its cwd).
-    const fresh = newPane(t.id, { cwdFrom: from.sessionId });
+    const fresh = newPane(t.id, { cwdFrom: cwdSource(from) });
     fresh.title = from.title;   // it starts where `from` is — don't flash a placeholder label
     t.root = split(t.root, from.id, fresh.id, dir);
     t.activePane = fresh.id;

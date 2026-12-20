@@ -13,8 +13,9 @@ Install into any protoAgent agent from this git URL — it's not tied to one age
   addons) served by the plugin, connected to a shell over a WebSocket.
 - **Tabs and split panes** — several tabs in one view (+ to add, × to close,
   double-click to rename inline), and any tab can be split side by side or stacked, as
-  deep as you like (⌘D / ⌘⇧D). Each pane is its own shell; a split opens in the same
-  directory as the pane it came from. Drag a divider to resize; the layout is
+  deep as you like (⌘D / ⌘⇧D). On macOS and Linux, new tabs (⌘T, Ctrl+Shift+T,
+  or +) and splits open in the focused shell's current directory. If that directory
+  is unavailable, Terminal uses your configured starting directory. The layout is
   remembered across reloads, with every pane reattached to its shell.
 - **Dismiss and resume** — switch views or collapse the dock. The console releases
   the terminal iframe and its sockets. Reopen Terminal within **30 minutes** to
