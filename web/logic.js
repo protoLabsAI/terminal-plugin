@@ -44,6 +44,7 @@ const MAC_KEYS = {
   "mod+0": "zoomReset",
   "mod+d": "splitRight",
   "mod+shift+d": "splitDown",
+  "mod+shift+enter": "focusMode",
   "mod+]": "focusNextPane",
   "mod+[": "focusPrevPane",
   "mod+alt+arrowright": "focusNextPane",
@@ -68,6 +69,7 @@ const OTHER_KEYS = {
   // Terminator's convention: E splits side by side, O stacks.
   "mod+shift+e": "splitRight",
   "mod+shift+o": "splitDown",
+  "mod+shift+enter": "focusMode",
   "mod+alt+arrowright": "focusNextPane",
   "mod+alt+arrowdown": "focusNextPane",
   "mod+alt+arrowleft": "focusPrevPane",
@@ -235,5 +237,18 @@ export function createUpgradeQueue({ schedule, ready, alive = () => true, upgrad
     add(item) { if (!items.includes(item)) items.push(item); kick(); },
     kick,
     get size() { prune(); return items.length; },
+  };
+}
+
+// One counter per socket, independent of the session cursor. Acknowledge
+// cumulative bytes after xterm parses them, including in a background tab
+// where requestAnimationFrame may not run. Stay well below the 128 KiB window.
+export function createOutputSink(write, acknowledge) {
+  let received = 0, checkpoint = 0;
+  return (chunk) => {
+    received += chunk.byteLength;
+    if (received - checkpoint < 32 * 1024) return write(chunk);
+    const bytes = checkpoint = received;
+    write(chunk, () => acknowledge(bytes));
   };
 }

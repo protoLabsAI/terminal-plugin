@@ -25,7 +25,11 @@ SESSIONS outlive the socket (see ``sessions.py``): ``auth.session`` reattaches t
 live shell (replaying its buffered output); none/unknown spawns a new one. A dropped
 socket only detaches; ``{type:"close"}`` kills the shell.
 
-Wire protocol (JSON, modelled on protoMaker's terminal):
+Control frames are JSON. An auth request with output="binary-v1" opts into UTF-8
+binary output and cumulative {type:"ack", bytes} for this connection. An optional
+offset is the session byte cursor already held by this xterm. The connected frame
+gives the starting offset and continued=true when its existing state is usable.
+Legacy clients keep the original JSON protocol:
   client → server: {auth, ticket|token, session?, cols?, rows?, cwd_from?} · {input, data} ·
                    {resize, cols, rows} · {ping} · {focus} · {close}
   server → client: {connected, session, shell, cwd, resumed} · {data, data} ·
@@ -49,7 +53,7 @@ from fastapi import Request, WebSocket  # module-level so route annotations reso
 
 from .procinfo import cwd_of
 from .pty_session import display_path, resolve_cwd
-from .sessions import MANAGER, SessionLimitError
+from .sessions import HIGH_WATER, MANAGER, SessionLimitError, Viewer
 from .view import PAGE
 
 log = logging.getLogger("protoagent.plugins.terminal")
@@ -347,19 +351,30 @@ async def _bridge(ws, hello: dict, conf) -> None:
     from fastapi import WebSocketDisconnect
 
     cfg = conf()
-    # The reaper re-reads the config each tick, so a Settings change applies live.
-    MANAGER.ensure_reaper(lambda: conf()["keep_alive_minutes"] * 60)
-
-    sess = MANAGER.get(str(hello.get("session") or ""))
-    resumed = sess is not None
-    if sess is None:
-        cwd = cfg["cwd"]
+    requested = str(hello.get("session") or "")
+    launch = hello.get("launch")
+    if requested or not isinstance(launch, str) or len(launch) != 40 or not launch.startswith("pending:"):
+        launch = ""
+    cwd = cfg["cwd"]
+    here = ""
+    sess = MANAGER.get(requested)
+    if sess is not None and sess.pty.pid:
+        here = await asyncio.to_thread(cwd_of, sess.pty.pid)
+    elif sess is None:
         # A split pane starts where the pane it split from is (its shell's live cwd).
         source = MANAGER.get(str(hello.get("cwd_from") or ""))
         if source is not None and source.pty.pid:
-            here = await asyncio.to_thread(cwd_of, source.pty.pid)
-            if here and os.path.isdir(here):
-                cwd = here
+            parent_cwd = await asyncio.to_thread(cwd_of, source.pty.pid)
+            if parent_cwd and os.path.isdir(parent_cwd):
+                cwd = parent_cwd
+    # Resolve after all awaits. The reaper may have removed the old shell, or
+    # another socket may have completed the same launch before its view vanished.
+    sess = MANAGER.get(requested)
+    if launch:
+        sess = next((s for s in MANAGER.list() if s.launch == launch), None)
+    resumed = sess is not None
+    if sess is None:
+        here = ""
         try:
             sess = MANAGER.create(
                 shell=cfg["shell"],
@@ -370,6 +385,7 @@ async def _bridge(ws, hello: dict, conf) -> None:
                 scrub_env=scrub_keys(),
                 max_sessions=cfg["max_sessions"],
             )
+            sess.launch = launch
         except SessionLimitError as exc:
             await _safe_send(ws, {"type": "error", "message": str(exc)})
             await _safe_close(ws)
@@ -379,27 +395,26 @@ async def _bridge(ws, hello: dict, conf) -> None:
             await _safe_close(ws)
             return
 
-    queue: asyncio.Queue = asyncio.Queue()
-    # Label a RESUMED tab by the shell's LIVE cwd (it may have cd'd since it started). A
-    # shell forked a moment ago may not have reached its chdir yet — the OS would still
-    # report the server's cwd — so a new tab is labelled by where it is starting.
-    here = ""
-    if resumed and getattr(sess.pty, "pid", None):
-        here = await asyncio.to_thread(cwd_of, sess.pty.pid)
-    sess.attach(queue, resumed=resumed, label=display_path(here) if here else "")
+    MANAGER.ensure_reaper(lambda: conf()["keep_alive_minutes"] * 60)
+    queue = Viewer(binary=hello.get("output") == "binary-v1")
+    sess.attach(queue, resumed=resumed, label=display_path(here) if here else "", offset=hello.get("offset"))
     writer = asyncio.create_task(_write_out(ws, queue))
     killed = False
     try:
         while not writer.done():
             msg = json.loads(await ws.receive_text())
+            if queue.released or not isinstance(msg, dict):
+                continue
             kind = msg.get("type")
             if kind == "input":
                 data = msg.get("data")
                 if isinstance(data, str):  # anything else is a malformed frame — ignore it
                     sess.write(data)
+            elif kind == "ack":
+                queue.acknowledge(msg.get("bytes"))
             elif kind == "resize":
                 sess.resize(_num(msg.get("cols"), 80, 1, 1000), _num(msg.get("rows"), 24, 1, 1000))
-            elif kind == "ping":
+            elif kind == "ping" and queue.qsize() < HIGH_WATER:
                 queue.put_nowait({"type": "pong"})
             elif kind == "focus":
                 # The view is showing this tab — "active" for the agent's terminal_read.
@@ -420,18 +435,24 @@ async def _bridge(ws, hello: dict, conf) -> None:
         still_ours = sess.detach(queue)
         # Re-read keep-alive NOW, not at connect: a Settings change made while this tab
         # was open must govern what its disconnect does.
-        if killed or (still_ours and not conf()["keep_alive_minutes"]):
+        if still_ours and (killed or not conf()["keep_alive_minutes"]):
             await MANAGER.close(sess.id)
         await _safe_close(ws)
 
 
-async def _write_out(ws, queue: asyncio.Queue) -> None:
+async def _write_out(ws, queue: Viewer) -> None:
     """Drain a viewer queue onto its socket. Ends (closing the socket) after an
     ``exit`` or ``detached`` frame — the session is over or moved elsewhere."""
     while True:
         msg = await queue.get()
         try:
-            await ws.send_text(json.dumps(msg))
+            if queue.released and msg["type"] != "detached":
+                continue
+            if queue.binary and msg["type"] == "data":
+                async for frame in queue.frames(msg["data"]):
+                    await ws.send_bytes(frame)
+            else:
+                await ws.send_text(json.dumps(msg))
         except Exception:  # noqa: BLE001 — socket gone; the receive loop sees the disconnect
             return
         if msg.get("type") in ("exit", "detached"):

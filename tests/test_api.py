@@ -682,3 +682,99 @@ def test_connected_labels_the_tab_with_the_live_cwd(client, tmp_path):
         assert os.path.realpath(os.path.expanduser(m["label"])) == os.path.realpath(str(tmp_path)) or m[
             "label"
         ] == display_path(os.path.realpath(str(tmp_path)))
+
+
+def test_binary_output_preserves_unicode_and_only_resumes_missing_bytes(client, tmp_path):
+    # Make cat transparent to CR, control characters, echo and canonical line limits.
+    shell = tmp_path / "echo"
+    shell.write_text("#!/bin/sh\nstty raw -echo\nprintf ready\nexec cat\n")
+    shell.chmod(0o755)
+    c = client({"shell": str(shell), "login_shell": False})
+
+    def read_bytes(socket, n):
+        out = bytearray()
+        while len(out) < n:
+            out.extend(socket.receive_bytes())
+        return out
+
+    hello = {"type": "auth", "output": "binary-v1"}
+    with c.websocket_connect("/plugins/terminal/ws") as ws:
+        ws.send_json(hello)
+        start = ws.receive_json()
+        assert start["output"] == "binary-v1" and start["offset"] == 0
+        assert read_bytes(ws, 5) == b"ready"
+        payload = "a雪🌲" * 40000
+        ws.send_json({"type": "input", "data": payload})
+        got = bytearray()
+        expected = payload.encode()
+        while len(got) < len(expected):
+            got.extend(ws.receive_bytes())
+            ws.send_json({"type": "ack", "bytes": len(got) + 5})
+        assert got == expected
+    # Drop mid-codepoint, as a binary frame can end anywhere in the stream.
+    offset = 5 + len(expected) - 2
+    with c.websocket_connect("/plugins/terminal/ws") as resumed:
+        resumed.send_json({**hello, "session": start["session"], "offset": offset})
+        msg = resumed.receive_json()
+        assert msg["continued"] and msg["offset"] == offset
+        assert resumed.receive_bytes() == expected[-2:]
+        resumed.send_json({"type": "input", "data": "next"})
+        assert read_bytes(resumed, 4) == b"next"
+
+
+def test_takeover_frees_a_session_stalled_on_the_old_viewers_credit(client, tmp_path):
+    from terminal.sessions import Viewer
+
+    shell = tmp_path / "burst"
+    shell.write_text("#!/bin/sh\nhead -c 400000 /dev/zero\nprintf 'finished\\n'\nexec cat\n")
+    shell.chmod(0o755)
+    c = client({"shell": str(shell), "login_shell": False})
+    with c.websocket_connect("/plugins/terminal/ws") as old:
+        old.send_json({"type": "auth", "output": "binary-v1"})
+        sid = old.receive_json()["session"]
+        size = 0
+        while size < Viewer.WINDOW:
+            size += len(old.receive_bytes())
+        assert size == Viewer.WINDOW
+        old.send_json({"type": "ack", "bytes": size + 1})  # impossible credit
+        with c.websocket_connect("/plugins/terminal/ws") as new:
+            _auth(new, session=sid)
+            assert old.receive_json()["type"] == "detached"
+            _read_until(new, "finished")
+
+
+def test_dismiss_before_connected_recovers_one_shell_and_releases_old_viewers(client, _fresh_manager):
+    import gc
+    import weakref
+
+    c = client({"shell": "/bin/cat", "max_sessions": 1})
+    hello = {"type": "auth", "launch": "pending:" + "a" * 32}
+    with c.websocket_connect("/plugins/terminal/ws") as ws:
+        ws.send_json(hello)
+        # The pane is dismissed before its JS can save the session ID.
+        for _ in range(100):
+            if _fresh_manager.list():
+                break
+            c.portal.call(_sleep, 0.01)
+        (original,) = _fresh_manager.list()
+    old_viewers = []
+    for i in range(5):
+        with c.websocket_connect("/plugins/terminal/ws") as ws:
+            ws.send_json(hello)
+            start = ws.receive_json()
+            assert start["resumed"] and start["session"] == original.id
+            old_viewers.append(weakref.ref(original._viewer))
+            hello = {"type": "auth", "session": original.id}
+            ws.send_json({"type": "input", "data": f"echo-{i}\n"})
+            _read_until(ws, f"echo-{i}")
+        for _ in range(100):
+            if not original.attached:
+                break
+            c.portal.call(_sleep, 0.01)
+        assert not original.attached
+    gc.collect()
+    assert not any(ref() for ref in old_viewers)
+    assert _fresh_manager.list() == [original]
+    original.detached_at -= 1801
+    assert c.portal.call(_fresh_manager.reap_detached, 1800) == 1
+    assert original.pty.poll() is not None

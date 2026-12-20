@@ -104,6 +104,8 @@ def build_tools(registry, conf):
             origin=origin,
             pending_adopt=True,
         )
+        # A tool can open a session before any viewer has ever connected.
+        MANAGER.ensure_reaper(lambda: conf()["keep_alive_minutes"] * 60)
         # A live view adds the tab now (bus → page); a view loaded later adopts it from
         # GET /api/plugins/terminal/sessions.
         try:

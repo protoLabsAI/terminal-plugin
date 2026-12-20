@@ -16,13 +16,18 @@ Install into any protoAgent agent from this git URL — it's not tied to one age
   deep as you like (⌘D / ⌘⇧D). Each pane is its own shell; a split opens in the same
   directory as the pane it came from. Drag a divider to resize; the layout is
   remembered across reloads, with every pane reattached to its shell.
-- **Shells that survive** — a shell outlives the connection that opened it. Switching
-  to another console view keeps the terminal mounted in the background; a reload, a
-  network blip or a server-side reconnect reattaches each tab to its shell and
-  replays the output you missed. A shell with nothing attached keeps running for
-  `keep_alive_minutes` (default 30), then is ended. Opening the same terminal in a
-  second window takes it over (press any key in the first to take it back). When a
-  shell exits, press any key for a new one.
+- **Dismiss and resume** — switch views or collapse the dock. The console releases
+  the terminal iframe and its sockets. Reopen Terminal within **30 minutes** to
+  reattach to the same shells, including running jobs and their working directories.
+  A reload or reopen restores the saved tabs and splits and replays up to 262,144
+  characters per shell. A brief network drop preserves the existing screen and
+  requests just the missed bytes when available. **Closing a pane or tab with ×
+  ends its shells.** Opening the same terminal in another window takes it over.
+  Press any key in the first window to take it back.
+- **Focus pane** — use the expand icon or ⌘⇧Enter (Ctrl+Shift+Enter off Mac) to
+  hide the tab strip and other panes. Repeat the shortcut, use the context menu or
+  hover over the top-right corner to restore your layout. Hover a tab for the
+  shell and starting directory. Connection messages appear only when needed.
 - **Settings** — shell, starting directory, font size, scrollback, scroll speed
   (`scroll_sensitivity`), fast scroll speed (`fast_scroll_sensitivity`, Alt+wheel),
   keep-alive and the shell limit are editable in **Settings ▸ Plugins ▸ Terminal**, and apply without a
@@ -31,14 +36,15 @@ Install into any protoAgent agent from this git URL — it's not tied to one age
   (`~/code` and `$VARS` expand; a folder that does not exist falls back to home, with
   a one-line notice in the terminal).
 - A **real PTY** on the backend — stdlib `pty` (no pip deps), so it's a genuine
-  interactive shell: TUIs, colour, resize, `Ctrl-C`, the works. The wire protocol
-  mirrors protoMaker's terminal (`data`/`exit`/`connected` ⇄ `input`/`resize`/`ping`).
+  interactive shell: TUIs, colour, resize, `Ctrl-C`, the works. The view negotiates
+  UTF-8 binary output with parser acknowledgements. Older clients still receive JSON
+  data frames. See the [performance audit](PERFORMANCE.md).
 - **protoAgent theming** — the xterm theme (background/foreground/cursor/selection +
   the 16 ANSI colours) is built from the console's `--pl-*` tokens on the DS-kit
   handshake and re-applied on every live re-theme.
-- **Fast, crisp rendering** — the WebGL renderer (canvas when WebGL is unavailable or
-  loses its context) with `customGlyphs` draws block/box-drawing glyphs as exact
-  cell-filling shapes, so block art (e.g. the Claude Code splash) renders flush.
+- **Fast, crisp rendering** — the WebGL renderer (canvas when WebGL is unavailable,
+  reports a major performance caveat or loses its context) with `customGlyphs` draws
+  block/box-drawing glyphs as exact cell-filling shapes, so block art (e.g. the Claude Code splash) renders flush.
   Emoji and CJK get correct widths (Unicode 11 tables).
 - **Behaves like your usual terminal** — shells start as **login shells**, so
   `~/.zprofile` / `~/.bash_profile` run and PATH (Homebrew, pyenv, nvm…) matches
@@ -86,6 +92,7 @@ model gateway, like any other tool result.
 | Font size bigger / smaller / reset | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 | Split right / split down | ⌘D / ⌘⇧D | Ctrl+Shift+E / Ctrl+Shift+O |
 | Next / previous pane | ⌘] / ⌘[, ⌘⌥ arrows | Ctrl+Alt arrows |
+| Focus pane / restore layout | ⌘⇧Enter | Ctrl+Shift+Enter |
 | Close pane (the tab, if it's the last) | ⌘W | Ctrl+Shift+W |
 
 Everything else goes to the shell, except console shortcuts: on macOS any other ⌘ chord
@@ -93,6 +100,21 @@ Everything else goes to the shell, except console shortcuts: on macOS any other 
 (Ctrl-C, Ctrl-R, Ctrl-D…) always reaches the shell. (In a regular browser tab, the
 browser keeps ⌘T/⌘W/⌘N for itself; the desktop app passes them through.) Middle-click a
 tab to close it; double-click to rename it.
+
+## Keeping a session while the view is closed
+
+Set **Settings ▸ Plugins ▸ Terminal ▸ Keep detached shells (minutes)** to a value
+from 1 to 10,080 (seven days). The default is 30. Zero ends the shell on disconnect,
+including when switching away. The server checks for expired sessions every 30
+seconds. Quitting the server ends all shells. If a shell exits, press any key in
+its pane for a new one.
+
+While detached, each shell and its jobs still consume resources and count toward
+the session limit (12 by default). The server keeps a bounded output history and
+drains new output. The view stores layout, titles and session IDs in local storage
+for the same browser and agent. Clearing that storage loses the automatic mapping.
+A fresh view rebuilds from the server history, so older scrollback, selections
+and open searches may be gone.
 
 ## Security — read this before enabling
 
@@ -126,9 +148,8 @@ A terminal is **interactive shell access on the host**. This plugin:
 
 ## Requirements
 
-- **protoAgent ≥ 0.148.0** (console views, WebSocket-through-the-fleet-proxy #883, live
-  config, background-mounted views #1640, key forwarding, and plugin context menus
-  #3030). Older hosts keep v0.4.x.
+- **protoAgent ≥ 0.210.0** (console views, WebSocket-through-the-fleet-proxy #883, live
+  config, device-bound socket tickets, key forwarding and plugin context menus).
 - **Linux/macOS** — stdlib PTY, no pip deps.
 - **Windows** — via `pywinpty` (`python -m server plugin install-deps terminal`),
   validated in CI on a real `cmd.exe` through the whole WebSocket bridge. POSIX-only
@@ -147,7 +168,7 @@ runtime-status without a console rebuild (#853). No restart.
 Or from the CLI against a running server:
 
 ```bash
-python -m server plugin install https://github.com/protoLabsAI/terminal-plugin --ref v0.9.2
+python -m server plugin install https://github.com/protoLabsAI/terminal-plugin
 # then pick it up live: hit "Sync" in the console Plugins panel, or have the agent call
 # reload_plugins (plugin-devkit). It hot-mounts — no restart.
 ```
@@ -192,6 +213,7 @@ Then open the **Terminal** rail icon. (Make sure the host has an operator bearer
 | `web/terminal.js` | the view app — tabs, sessions/reconnect, keys, find, context menu, theme |
 | `web/logic.js` | pure view logic (key map, token → ANSI palette, labels) — `node --test tests/js/*.test.mjs` |
 | `web/layout.js` | pure split-pane layout trees (split, close + collapse, resize, persist) |
+| `scripts/terminal_bench.py` | POSIX throughput and parser response benchmark |
 | `vendor/` | the vendored xterm.js 5.5 + addons + css (served offline; versions in `vendor/VERSIONS.md`) |
 | `__init__.py` | `register()` — mounts the router (on live config) + a shutdown hook that ends every shell |
 

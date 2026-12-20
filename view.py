@@ -37,34 +37,39 @@ PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
   html,body{margin:0;height:100%;background:var(--pl-color-bg,#0a0a0c);color:var(--pl-color-fg,#ededed);
     font-family:var(--pl-font-sans,ui-sans-serif,system-ui,sans-serif);font-size:12px;overflow:hidden}
   .wrap{display:flex;flex-direction:column;height:100%}
-  .bar{display:flex;align-items:center;gap:6px;padding:4px 8px;flex:0 0 auto;min-width:0;
-    border-bottom:var(--pl-border-width,1px) solid var(--pl-color-border,#26262b)}
-  /* overflow-y MUST be hidden: overflow-x:auto alone makes y "auto" too, and a WebKit
-     (desktop app) scrollbar there can feed back into the layout and flicker. */
-  .tabs{display:flex;align-items:center;gap:4px;overflow-x:auto;overflow-y:hidden;min-width:0;flex:0 1 auto;scrollbar-width:none}
+  .bar{display:flex;align-items:center;gap:3px;height:31px;padding:0 6px;flex:none;min-width:0;
+    border-bottom:1px solid var(--pl-color-border,#26262b)}
+  .tabs{display:flex;align-items:center;gap:2px;overflow-x:auto;overflow-y:hidden;min-width:0;scrollbar-width:none}
   .tabs::-webkit-scrollbar{display:none}
-  /* A FIXED height: renaming (label → input) must not change the bar's height — a 1px
-     change resizes every terminal, and in the desktop app's WebKit that could loop. */
-  .tab{display:flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:var(--pl-radius,6px);
-    background:transparent;color:var(--pl-color-fg-muted,#9a9aa5);border:1px solid transparent;
-    cursor:pointer;font-size:11px;white-space:nowrap;flex:0 0 auto;user-select:none}
-  .tab:hover{background:var(--pl-color-bg-raised,#1a1a1f)}
-  .tab.active{background:var(--pl-color-bg-raised,#1a1a1f);color:var(--pl-color-fg,#ededed);
-    border-color:var(--pl-color-border,#26262b)}
-  .tab .tdot{width:6px;height:6px;border-radius:50%;background:var(--pl-color-fg-subtle,#6b6b76);flex:0 0 auto}
-  .tab .tdot.ok{background:var(--pl-color-status-success,#4ade80)} .tab .tdot.bad{background:var(--pl-color-status-error,#f87171)}
+  /* Fixed height through rename, including in WebKit. */
+  .tab{display:flex;align-items:center;gap:6px;height:22px;padding:0 7px;border-radius:4px;
+    color:var(--pl-color-fg-muted,#9a9aa5);cursor:pointer;white-space:nowrap;flex:none;user-select:none}
+  .tab:hover,.tab.active,.action:hover{background:var(--pl-color-bg-raised,#1a1a1f);color:var(--pl-color-fg,#ededed)}
+  .tab.active{box-shadow:inset 2px 0 var(--pl-color-accent,#9b87f2)}
+  .tab .tdot{width:5px;height:5px;border-radius:50%;background:var(--pl-color-fg-muted,#9a9aa5)}
+  .tab .tdot.ok{display:none}
+  .tab .tdot.bad{background:var(--pl-color-status-error,#f87171)}
   .tab .rename{font:inherit;line-height:14px;height:16px;box-sizing:border-box;margin:0;width:14ch;padding:0 2px;background:var(--pl-color-bg,#0a0a0c);color:var(--pl-color-fg,#ededed);
     border:1px solid var(--pl-color-accent,#9b87f2);border-radius:3px;outline:none}
-  .tab .x{opacity:.6;font-size:13px;line-height:1} .tab .x:hover{opacity:1;color:var(--pl-color-status-error,#f87171)}
-  button.pl{background:var(--pl-color-bg-raised,#1a1a1f);color:var(--pl-color-fg,#ededed);
-    border:var(--pl-border-width,1px) solid var(--pl-color-border,#26262b);border-radius:var(--pl-radius,6px);
-    padding:2px 9px;font-size:13px;cursor:pointer;line-height:1.2;flex:0 0 auto}
-  .sp{flex:1 1 0;min-width:8px}
-  .meta{color:var(--pl-color-fg-muted,#9a9aa5);font-family:var(--pl-font-mono,ui-monospace,monospace);font-size:11px;
-    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto;direction:rtl;text-align:left}
-  .stat{color:var(--pl-color-fg-muted,#9a9aa5);font-size:11px;white-space:nowrap;flex:0 0 auto}
-  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--pl-color-fg-muted,#9a9aa5);margin-right:6px}
-  .dot.ok{background:var(--pl-color-status-success,#4ade80)} .dot.bad{background:var(--pl-color-status-error,#f87171)}
+  .tab .x{opacity:0;font-size:14px;line-height:1}
+  .tab:hover .x,.tab.active .x{opacity:.6}
+  .tab .x:hover{opacity:1;color:var(--pl-color-status-error,#f87171)}
+  .action{display:grid;place-items:center;background:transparent;border:0;border-radius:4px;
+    color:var(--pl-color-fg-muted,#9a9aa5);cursor:pointer;padding:0;width:24px;height:23px;flex:none}
+  .action svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.5;stroke-linecap:round}
+  .action:focus-visible,.tab:focus-visible{outline:1px solid var(--pl-color-accent,#9b87f2);outline-offset:-1px}
+  .sp{flex:1;min-width:4px}
+  #status{position:absolute;right:12px;bottom:8px;max-width:90%;z-index:5;pointer-events:none;
+    padding:3px 8px;border-radius:4px;color:var(--pl-color-fg-muted,#9a9aa5);background:var(--pl-color-bg-raised,#1a1a1f)}
+  #status.ok{display:none}
+  #status.bad{color:var(--pl-color-status-error,#f87171)}
+  /* Preserve the split tree and sockets while the active pane fills the view. */
+  .focused .bar,.focused .divider,.focused .pane:not(.active){display:none}
+  .focused .split{display:contents}
+  .focused .pane.active{flex:1 1 0!important}
+  #restore{display:none}
+  .focused #restore{display:grid;position:absolute;right:12px;top:3px;z-index:4;opacity:0}
+  .focused #restore:hover,.focused #restore:focus-visible{opacity:1;background:var(--pl-color-bg-raised,#1a1a1f)}
   #terms{position:relative;flex:1 1 auto;min-height:0;overflow:hidden}
   /* one body per tab; its layout tree renders as nested flex rows/cols of panes */
   .tabbody{position:absolute;inset:0;display:none;background:var(--pl-color-bg,#0a0a0c)}
@@ -74,8 +79,8 @@ PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
   .pane{position:relative;min-width:0;min-height:0;background:var(--pl-color-bg,#0a0a0c)}
   .pane .xhost{position:absolute;inset:6px 8px}
   .tabbody.multi .pane .xhost{inset:4px 6px}
-  .tabbody.multi .pane:not(.active){opacity:.62}
-  .tabbody.multi .pane:not(.active):hover{opacity:.8}
+  .tabbody.multi .pane:not(.active){opacity:.84}
+  .tabbody.multi .pane:not(.active):hover{opacity:1}
   .divider{flex:0 0 5px;background:var(--pl-color-border,#26262b);position:relative;z-index:2}
   .split.row>.divider{cursor:col-resize;margin:0 -2px;border-left:2px solid var(--pl-color-bg,#0a0a0c);border-right:2px solid var(--pl-color-bg,#0a0a0c)}
   .split.col>.divider{cursor:row-resize;margin:-2px 0;border-top:2px solid var(--pl-color-bg,#0a0a0c);border-bottom:2px solid var(--pl-color-bg,#0a0a0c)}
@@ -119,12 +124,25 @@ PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 </head><body><div class="wrap">
   <div class="bar">
     <div class="tabs" id="tabs" role="tablist" aria-label="Terminals"></div>
-    <button class="pl" id="newtab" title="New terminal" aria-label="New terminal">+</button>
+    <button class="action" id="newtab" title="New terminal" aria-label="New terminal">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+    </button>
     <span class="sp"></span>
-    <span class="meta" id="shell"></span>
-    <span class="stat"><span class="dot" id="dot"></span><span id="status">connecting…</span></span>
+    <button class="action" id="splitRight" title="Split right" aria-label="Split right">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="13" height="12" rx="2"/><path d="M8 2v12"/></svg>
+    </button>
+    <button class="action" id="splitDown" title="Split down" aria-label="Split down">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="13" height="12" rx="2"/><path d="M2 8h12"/></svg>
+    </button>
+    <button class="action" id="focusMode" title="Focus pane" aria-label="Focus pane">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></svg>
+    </button>
   </div>
   <div id="terms">
+    <button class="action" id="restore" title="Restore layout" aria-label="Restore layout">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2v4H2m12 0h-4V2m0 12v-4h4M2 10h4v4"/></svg>
+    </button>
+    <span id="status" role="status">connecting…</span>
     <div id="staging" aria-hidden="true"></div>
     <div id="find" hidden role="search">
       <input id="findq" type="text" placeholder="Find" aria-label="Find in terminal" spellcheck="false" autocomplete="off">
@@ -141,9 +159,9 @@ PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <script type="module">
 // The DS kit owns the protoagent:init handshake (operator bearer + theme tokens) and the
 // slug-aware token. ESM module → dynamic import. Fallback to a tokenless shim (standalone).
-let kit;
-try { kit = await import(BASE + "/_ds/plugin-kit.js"); }
-catch (e) { kit = { initPluginView(cb){ cb && cb(); }, getToken(){ return ""; }, apiFetch(p, i){ return fetch(BASE + p, i); } }; }
+const kitReady = import(BASE + "/_ds/plugin-kit.js").catch(() => ({
+  initPluginView(cb){ cb && cb(); }, getToken(){ return ""; }, apiFetch(p, i){ return fetch(BASE + p, i); }
+}));
 
 // Load the VENDORED xterm UMD bundles (served by this plugin — offline), then read their
 // globals: xterm spreads its exports onto window (→ window.Terminal); each addon exposes
@@ -161,18 +179,17 @@ const g = (name) => (window[name] && window[name][name]) || null;
 // The WebGL addon is NOT awaited: panes open on the canvas renderer and terminal.js upgrades
 // them to WebGL after the first paint (see its "renderer" section) — so the first mount
 // never runs WebGL's long synchronous init on the console's main thread.
-let webgl = Promise.resolve(null);
+let app, kit, webgl;
 try {
-  await loadScript(ST + "xterm.js");
+  // The vendored UMD bundles are independent. Fetch the module tree alongside them.
+  const required = ["xterm.js", "addon-fit.js", "addon-web-links.js"].map((f) => loadScript(ST + f));
+  const optional = ["addon-canvas.js", "addon-search.js", "addon-unicode11.js"].map((f) => loadScript(ST + f));
   webgl = loadScript(ST + "addon-webgl.js").then(() => g("WebglAddon"), () => null);
-  await Promise.all(["addon-fit.js", "addon-web-links.js", "addon-canvas.js"].map((f) => loadScript(ST + f)));
-  await Promise.allSettled(["addon-search.js", "addon-unicode11.js"].map((f) => loadScript(ST + f)));
+  [app, kit] = await Promise.all([import(ST + "terminal.js"), kitReady, Promise.all(required), Promise.allSettled(optional)]);
 } catch (e) { fail(e); }
 const xt = {
   Terminal: window.Terminal, FitAddon: g("FitAddon"), WebLinksAddon: g("WebLinksAddon"), CanvasAddon: g("CanvasAddon"),
   webgl, SearchAddon: g("SearchAddon"), Unicode11Addon: g("Unicode11Addon"),
 };
-let app;
-try { app = await import(ST + "terminal.js"); } catch (e) { fail(e); }
 app.boot({ kit, BASE, CFG: window.TERMINAL_CONFIG || {}, xt });
 </script></body></html>"""
