@@ -28,6 +28,7 @@ import logging
 import secrets
 import time
 from collections import deque
+from contextlib import contextmanager
 
 from .pty_session import display_path, open_session
 from .textutil import alt_screen_after
@@ -35,8 +36,58 @@ from .textutil import alt_screen_after
 log = logging.getLogger("protoagent.plugins.terminal")
 
 DEFAULT_BUFFER_CHARS = 256 * 1024  # replay buffer per session (decoded text)
-HIGH_WATER = 64  # frames queued for a viewer before the pump stops reading the PTY
+HIGH_WATER = 4  # frames queued for a viewer before the pump stops reading the PTY
 REDRAW_NUDGE = 0.05  # seconds between the two halves of a resume redraw nudge
+
+
+class Viewer(asyncio.Queue):
+    """One attachment. Wake the PTY pump as soon as the writer makes room.
+    Binary viewers also bound bytes sent but not yet parsed by xterm."""
+
+    WINDOW = 128 * 1024
+    FRAME = 32 * 1024
+
+    def __init__(self, *, binary=False):
+        super().__init__()
+        self.binary = binary
+        self.released = False
+        self._room = asyncio.Event()
+        self._credit = asyncio.Event()
+        self._acked = self._sent = 0
+
+    def release(self):
+        self.released = True
+        self._room.set()
+        self._credit.set()
+
+    def get_nowait(self):
+        item = super().get_nowait()
+        self._room.set()
+        return item
+
+    async def wait_for_room(self):
+        while not self.released and self.qsize() >= HIGH_WATER:
+            self._room.clear()
+            await self._room.wait()
+
+    def acknowledge(self, total):
+        if type(total) is int and self._acked < total <= self._sent:
+            self._acked = total
+            self._credit.set()
+
+    async def frames(self, data):
+        """Split even a large replay into frames within this socket's credit."""
+        start = 0
+        while start < len(data) and not self.released:
+            available = self.WINDOW - (self._sent - self._acked)
+            if not available:
+                self._credit.clear()
+                await self._credit.wait()
+                continue
+            frame = data[start : start + min(available, self.FRAME)]
+            self._sent += len(frame)
+            start += len(frame)
+            yield frame
 
 
 class SessionLimitError(Exception):
@@ -57,23 +108,29 @@ class Session:
         pending_adopt: bool = False,
     ):
         self.id = sid
+        self.launch = ""  # view's creation request ID, retained only with this session
         self.pty = pty
         self.name = name  # a tab name the SERVER chose (agent tabs); "" = the view names it
         self.origin = origin  # "operator" (a view's + / ⌘T) or "agent" (a tool opened it)
         # Opened by a tool while no view held it: the next view to load (or the live one,
         # via the session_opened event) should add a tab for it. Cleared on first attach.
         self.pending_adopt = pending_adopt
+        self._tool_users = 0
         self.focused_at = 0.0  # monotonic time a view last showed this tab (0 = never)
         self.emitted = 0  # total chars ever emitted — a cursor for "output since X"
+        self._emitted_bytes = 0  # UTF-8 cursor for incremental socket resumption
+        self._escape_tail = ""
+        self._redraw_timer: asyncio.TimerHandle | None = None
         self.alt_screen = False  # a full-screen program (vim, less, htop) is up
         self.detached_at: float | None = time.monotonic()  # no viewer yet
         self.exit_code: int | None = None
         self.exited = False
         self._buffer: deque[str] = deque()
+        self._head = 0  # consumed prefix of the leftmost chunk
         self._buffered = 0
         self._buffer_chars = max(1024, int(buffer_chars))
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
-        self._viewer: asyncio.Queue | None = None
+        self._viewer: Viewer | None = None
         self._pump: asyncio.Task | None = None
         self._redraw_pending = False
         # busy_probe() runs foreground_pgid() (tcgetpgrp) here, NOT on the loop's shared
@@ -111,11 +168,12 @@ class Session:
                 # Incremental decode: a multi-byte char split across two reads must not
                 # turn into two U+FFFD replacement glyphs.
                 self._emit(self._decoder.decode(chunk))
+                del chunk  # the next read may wait for the rest of the session
                 # Flow control: while the viewer is behind, stop reading. The PTY buffer
                 # fills and the program blocks on write — what a real terminal does —
                 # instead of an unbounded queue growing under `yes` or a huge `cat`.
-                while self._viewer is not None and self._viewer.qsize() > HIGH_WATER:
-                    await asyncio.sleep(0.01)
+                if self._viewer is not None:
+                    await self._viewer.wait_for_room()
             self._emit(self._decoder.decode(b"", final=True))
         except asyncio.CancelledError:
             raise
@@ -131,23 +189,40 @@ class Session:
         if not text:
             return
         self.emitted += len(text)
-        if "\x1b[?" in text:
-            self.alt_screen = alt_screen_after(text, self.alt_screen)
-        self._buffer.append(text)
+        encoded = text.encode("utf-8")
+        self._emitted_bytes += len(encoded)
+        # The longest switch is eight characters. A read can split it anywhere.
+        scan = self._escape_tail + text
+        if "\x1b[?" in scan:
+            self.alt_screen = alt_screen_after(scan, self.alt_screen)
+        self._escape_tail = scan[-7:] if "\x1b" in scan[-7:] else ""
+        # Coalesce tiny echoes so a long-lived shell cannot retain a deque
+        # node and a separate Python string per keystroke.
+        if self._buffer and len(self._buffer[-1]) + len(text) <= 1024:
+            self._buffer[-1] += text
+        else:
+            self._buffer.append(text)
         self._buffered += len(text)
-        while self._buffered > self._buffer_chars and len(self._buffer) > 1:
-            self._buffered -= len(self._buffer.popleft())
-        if self._buffered > self._buffer_chars:  # one oversized chunk — keep its tail
-            only = self._buffer.popleft()[-self._buffer_chars :]
-            self._buffer.append(only)
-            self._buffered = len(only)
-        self._send({"type": "data", "data": text})
+        while self._buffered > self._buffer_chars:
+            # Keep the exact tail. Discarding whole reads can lose almost the
+            # entire history after a large burst followed by a single keystroke.
+            remove = min(self._buffered - self._buffer_chars, len(self._buffer[0]) - self._head)
+            self._head += remove
+            self._buffered -= remove
+            if self._head == len(self._buffer[0]):
+                self._buffer.popleft()
+                self._head = 0
+        if self._viewer is not None:
+            self._send({"type": "data", "data": encoded if self._viewer.binary else text})
+
+    def _history(self) -> str:
+        return "".join(self._buffer)[self._head :]
 
     def replay(self) -> str:
         """The buffered output. When the buffer has wrapped, start at a line boundary so
         the replay doesn't open mid-escape-sequence."""
-        text = "".join(self._buffer)
-        if self._buffered >= self._buffer_chars:
+        text = self._history()
+        if self.emitted > self._buffered:
             nl = text.find("\n")
             if 0 <= nl < len(text) - 1:
                 text = text[nl + 1 :]
@@ -157,7 +232,7 @@ class Session:
         """Output emitted after cursor ``pos`` (an earlier ``emitted``), and whether all of
         it is still buffered (False = the start scrolled out of the replay buffer)."""
         want = max(0, self.emitted - pos)
-        text = "".join(self._buffer)
+        text = self._history()
         return (text[-want:] if want else ""), want <= len(text)
 
     def busy(self) -> int | None:
@@ -205,10 +280,11 @@ class Session:
             self._viewer.put_nowait(msg)
 
     # ── viewers ──────────────────────────────────────────────────────────────────
-    def attach(self, queue: asyncio.Queue, *, resumed: bool, label: str = "") -> None:
+    def attach(self, queue: Viewer, *, resumed: bool, label: str = "", offset: int | None = None) -> None:
         """Make ``queue`` THE viewer: kick any previous one, enqueue ``connected`` +
         the replay, then live output. Synchronous — nothing can interleave."""
         if self._viewer is not None and self._viewer is not queue:
+            self._viewer.release()
             self._viewer.put_nowait({"type": "detached", "reason": "attached elsewhere"})
         self._viewer = queue
         self.detached_at = None
@@ -230,24 +306,59 @@ class Session:
             # What to call the tab until the shell titles itself: the (live) cwd, ~-relative.
             "label": label or display_path(self.cwd),
         }
+        # An existing xterm already has its scrollback, selection and parser state.
+        # Only a fresh view or a gap larger than our retained history needs a reset.
+        if queue.binary:
+            connected["output"] = "binary-v1"
+            gap = self._emitted_bytes - offset if resumed and type(offset) is int else -1
+            retained = self._history().encode("utf-8") if gap > 0 else b""
+            if 0 <= gap <= len(retained):
+                connected["continued"] = True
+                backlog = retained[-gap:] if gap else b""
+                self._redraw_pending = False
+            else:
+                backlog = self.replay().encode("utf-8")
+            connected["offset"] = self._emitted_bytes - len(backlog)
+        else:
+            backlog = self.replay()
         notice = getattr(self.pty, "cwd_notice", "")
         if notice and not resumed:  # e.g. the configured starting directory is missing
             connected["notice"] = notice
         queue.put_nowait(connected)
-        backlog = self.replay()
         if backlog:
             queue.put_nowait({"type": "data", "data": backlog})
         if self.exited:
             queue.put_nowait({"type": "exit", "exitCode": self.exit_code})
 
-    def detach(self, queue: asyncio.Queue) -> bool:
+    def detach(self, queue: Viewer) -> bool:
         """Drop ``queue`` if it is still the viewer. False when a takeover already
         replaced it — the session belongs to someone else now, so leave it be."""
         if self._viewer is not queue:
             return False
+        queue.release()
         self._viewer = None
         self.detached_at = time.monotonic()
         return True
+
+    @contextmanager
+    def tool_use(self):
+        """Keep the session alive through a targeted tool call, even if the view
+        disappears mid-call. Count overlapping reads and runs independently."""
+        self._tool_users += 1
+        try:
+            yield
+        finally:
+            self._tool_users -= 1
+            if not self.attached:
+                self.detached_at = time.monotonic()
+
+    def expired(self, now: float, keep_alive: float) -> bool:
+        if self.attached or self._tool_users or self.detached_at is None:
+            return False
+        # Zero means close on disconnect. A tool-created tab awaiting its
+        # FIRST connection still needs a bounded window for the view to load.
+        ttl = 30.0 if self.pending_adopt and keep_alive == 0 else keep_alive
+        return now - self.detached_at >= ttl
 
     # ── input ────────────────────────────────────────────────────────────────────
     def write(self, data) -> None:
@@ -260,17 +371,22 @@ class Session:
         return await self.pty.send(data, timeout)
 
     def resize(self, cols: int, rows: int) -> None:
+        if self._redraw_timer:
+            self._redraw_timer.cancel()
+            self._redraw_timer = None
         if self._redraw_pending and rows > 1:
             # Two size changes → SIGWINCH even when the final size equals the old one, so
             # vim/htop/less/TUI agents redraw their whole screen for the new viewer.
             self._redraw_pending = False
             self.pty.resize(cols, rows - 1)
-            asyncio.get_running_loop().call_later(REDRAW_NUDGE, self.pty.resize, cols, rows)
+            self._redraw_timer = asyncio.get_running_loop().call_later(REDRAW_NUDGE, self.pty.resize, cols, rows)
             return
         self._redraw_pending = False
         self.pty.resize(cols, rows)
 
     async def aclose(self) -> None:
+        if self._redraw_timer:
+            self._redraw_timer.cancel()
         if self._pump is not None and not self._pump.done():
             self._pump.cancel()
             try:
@@ -347,7 +463,7 @@ class SessionManager:
         # already got the exit frame) and reap the PTY in the background.
         if self._sessions.get(sess.id) is sess:
             del self._sessions[sess.id]
-        asyncio.get_running_loop().create_task(sess.pty.aclose())
+        asyncio.get_running_loop().create_task(sess.aclose())
 
     async def close(self, sid: str) -> None:
         sess = self._sessions.pop(sid, None)
@@ -365,13 +481,16 @@ class SessionManager:
         """Close every session that has had no viewer for longer than ``keep_alive``
         seconds. Returns how many were reaped."""
         now = time.monotonic()
-        stale = [
-            s.id for s in self._sessions.values() if s.detached_at is not None and now - s.detached_at >= keep_alive
-        ]
-        for sid in stale:
-            log.info("[terminal] reaping detached session %s", sid)
-            await self.close(sid)
-        return len(stale)
+        count = 0
+        for sess in list(self._sessions.values()):
+            # An earlier close can await process shutdown for seconds. Recheck
+            # ownership immediately before each close so a reattach always wins.
+            if self.get(sess.id) is not sess or not sess.expired(now, keep_alive):
+                continue
+            log.info("[terminal] reaping detached session %s", sess.id)
+            await self.close(sess.id)
+            count += 1
+        return count
 
     def ensure_reaper(self, keep_alive_fn, interval: float = 30.0) -> None:
         """Start the periodic reaper on the running loop (idempotent). ``keep_alive_fn``
@@ -380,7 +499,7 @@ class SessionManager:
             return
 
         async def _loop():
-            while True:
+            while self._sessions:
                 await asyncio.sleep(interval)
                 try:
                     await self.reap_detached(keep_alive_fn())

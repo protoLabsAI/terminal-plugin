@@ -44,6 +44,7 @@ const MAC_KEYS = {
   "mod+0": "zoomReset",
   "mod+d": "splitRight",
   "mod+shift+d": "splitDown",
+  "mod+shift+enter": "focusMode",
   "mod+]": "focusNextPane",
   "mod+[": "focusPrevPane",
   "mod+alt+arrowright": "focusNextPane",
@@ -68,6 +69,7 @@ const OTHER_KEYS = {
   // Terminator's convention: E splits side by side, O stacks.
   "mod+shift+e": "splitRight",
   "mod+shift+o": "splitDown",
+  "mod+shift+enter": "focusMode",
   "mod+alt+arrowright": "focusNextPane",
   "mod+alt+arrowdown": "focusNextPane",
   "mod+alt+arrowleft": "focusPrevPane",
@@ -236,4 +238,33 @@ export function createUpgradeQueue({ schedule, ready, alive = () => true, upgrad
     kick,
     get size() { prune(); return items.length; },
   };
+}
+
+// One counter per socket, independent of the session cursor. Acknowledge
+// cumulative bytes after xterm parses them, including in a background tab
+// where requestAnimationFrame may not run. Stay well below the 128 KiB window.
+export function createOutputSink(write, acknowledge) {
+  let received = 0, checkpoint = 0;
+  return (chunk) => {
+    received += chunk.byteLength;
+    if (received - checkpoint < 32 * 1024) return write(chunk);
+    const bytes = checkpoint = received;
+    write(chunk, () => acknowledge(bytes));
+  };
+}
+
+// The server owns shell lifetime. The host must be free to unmount a dismissed view.
+export const terminalSubscription = () => ({
+  type: "protoagent:subscribe", patterns: ["terminal.#"], background: false,
+});
+
+// Let the server read the shell's live cwd. If a second tab opens before the
+// first handshake finishes, follow the same source session as the pending one.
+export function cwdSource(pane, session = "", saved = {}) {
+  // Only an interrupted launch needs a saved source. An existing shell keeps
+  // its own directory, independent of which tab happens to restore first.
+  if (typeof session === "string" && session.startsWith("pending:") && typeof saved[session] === "string") {
+    return saved[session];
+  }
+  return session ? null : pane?.sessionId || pane?.cwdFrom || null;
 }

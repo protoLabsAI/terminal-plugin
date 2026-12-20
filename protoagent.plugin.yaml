@@ -1,6 +1,6 @@
 id: terminal
 name: Terminal
-version: 0.10.0
+version: 0.11.0
 description: >-
   A full terminal in the protoAgent console — an xterm.js view wired to a real PTY
   shell over a WebSocket. The terminal is themed from the protoAgent design system
@@ -48,7 +48,7 @@ settings:
   - { key: scrollback, label: "Scrollback (lines)", type: number, description: "Lines of history each terminal keeps. Applies when the view next loads." }
   - { key: scroll_sensitivity, label: "Scroll speed", type: number, description: "Lines per wheel notch multiplier. Applies when the view next loads." }
   - { key: fast_scroll_sensitivity, label: "Fast scroll speed (Alt+wheel)", type: number, description: "Lines per wheel notch multiplier. Applies when the view next loads." }
-  - { key: keep_alive_minutes, label: "Keep detached shells (minutes)", type: number, description: "How long a shell keeps running with no terminal attached (view closed, reload, network drop) before it is ended. 0 ends it on disconnect." }
+  - { key: keep_alive_minutes, label: "Keep detached shells (minutes)", type: number, description: "After you dismiss Terminal, shells and jobs keep running for this many minutes (default 30, maximum 10,080). Zero ends them on disconnect. Closing a tab ends its shells immediately." }
   - { key: max_sessions, label: "Max open shells", type: number, description: "Live shells allowed at once, across every open console." }
   - { key: login_shell, label: "Login shell", type: bool, description: "Start shells as login shells, so ~/.zprofile / ~/.bash_profile run and PATH matches your usual terminal. Applies to new shells." }
   - { key: font_family, label: "Font family", type: string, description: "A CSS font list, e.g. \"JetBrains Mono, Menlo\". Blank uses the console's monospace font. Applies when the view next loads." }

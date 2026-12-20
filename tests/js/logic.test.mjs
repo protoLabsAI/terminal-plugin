@@ -2,7 +2,7 @@
 // tests/test_js.py when node is on PATH).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { comboOf, keyAction, buildTheme, contrast, tabLabel, clampFont, hex, mix } from "../../web/logic.js";
+import { cwdSource, terminalSubscription, createOutputSink, comboOf, keyAction, buildTheme, contrast, tabLabel, clampFont, hex, mix } from "../../web/logic.js";
 
 const ev = (key, mods = {}) => ({ key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...mods });
 const MAC = true, LINUX = false;
@@ -147,4 +147,43 @@ test("behind the fleet proxy with no ticket, no credential is sent at all", () =
   // would receive it inside the socket, where the hub cannot swap it.
   assert.equal(authCredential({ ticket: null, base: "/agents/ava-1a2b", token: "op" }), null);
   assert.equal(authCredential({ ticket: "", base: "/agents/r-remote/", token: "op" }), null);
+});
+
+test("focus pane uses the platform modifier and Shift, leaving Enter to the PTY", () => {
+  for (const mac of [MAC, LINUX]) {
+    assert.equal(keyAction(ev("Enter", { metaKey: mac, ctrlKey: !mac, shiftKey: true }), mac).action, "focusMode");
+    assert.equal(keyAction(ev("Enter"), mac), null);
+  }
+});
+
+test("output credit follows parsing, even with several writes outstanding", () => {
+  const callbacks = [], acks = [];
+  const push = createOutputSink((_, done) => { if (done) callbacks.push(done); }, (n) => acks.push(n));
+  for (const n of [3, 32766, 32768]) push(new Uint8Array(n));
+  assert.deepEqual(acks, []);
+  callbacks[0]();
+  assert.deepEqual(acks, [32769]);
+  callbacks[1]();
+  assert.deepEqual(acks, [32769, 65537]);
+});
+
+test("the terminal subscription releases the iframe on dismissal", () => {
+  assert.deepEqual(terminalSubscription(), {
+    type: "protoagent:subscribe", patterns: ["terminal.#"], background: false,
+  });
+});
+
+test("new tabs and splits inherit the live shell, even across rapid opens", () => {
+  assert.equal(cwdSource(null), null);
+  assert.equal(cwdSource({ title: "/not/a/directory" }), null);
+  assert.equal(cwdSource({ sessionId: "focused", cwdFrom: "parent" }), "focused");
+  assert.equal(cwdSource({ sessionId: null, cwdFrom: "parent" }), "parent");
+});
+
+test("restore directory sources only for interrupted launches", () => {
+  const saved = { "pending:a": "source", existing: "wrong" };
+  assert.equal(cwdSource(null, "pending:a", saved), "source");
+  assert.equal(cwdSource(null, "pending:b", saved), null);
+  assert.equal(cwdSource({ sessionId: "other" }, "existing", saved), null);
+  assert.equal(cwdSource(null, 42, saved), null);
 });

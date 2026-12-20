@@ -104,6 +104,8 @@ def build_tools(registry, conf):
             origin=origin,
             pending_adopt=True,
         )
+        # A tool can open a session before any viewer has ever connected.
+        MANAGER.ensure_reaper(lambda: conf()["keep_alive_minutes"] * 60)
         # A live view adds the tab now (bus → page); a view loaded later adopts it from
         # GET /api/plugins/terminal/sessions.
         try:
@@ -147,8 +149,9 @@ def build_tools(registry, conf):
         sess = _resolve(session)
         if sess is None:
             return f"No open terminal matches {session!r}. terminal_list shows what's open."
-        d = await _describe(sess)
-        body = tail_lines(clean(sess.replay()), max(1, min(int(lines), 400)))
+        with sess.tool_use():
+            d = await _describe(sess)
+            body = tail_lines(clean(sess.replay()), max(1, min(int(lines), 400)))
         head = f"Terminal {d['id']} · {d['cwd']} · {d['running'] or 'shell prompt'}"
         if d["full_screen"]:
             head += (
@@ -196,6 +199,10 @@ def build_tools(registry, conf):
         except Exception as exc:  # noqa: BLE001
             return f"Couldn't start a shell: {exc}"
 
+        with sess.tool_use():
+            return await _run_in_session(sess, command, cwd, wait_seconds)
+
+    async def _run_in_session(sess, command, cwd, wait_seconds):
         await _settle(sess)
         # Read the tab's foreground state OFF the loop with a hard bound: a probe that
         # can't be read in time must refuse, never type blind into a possibly-wedged tab.

@@ -7,7 +7,7 @@ import asyncio
 
 import pytest
 
-from terminal.sessions import Session, SessionLimitError, SessionManager
+from terminal.sessions import Session, SessionLimitError, SessionManager, Viewer
 
 
 class _FakePty:
@@ -60,7 +60,7 @@ async def test_an_oversized_chunk_keeps_its_tail():
 async def test_attach_replays_then_streams_and_a_takeover_kicks_the_old_viewer():
     sess = Session("s", _FakePty([]))
     sess._emit("earlier")
-    a, b = asyncio.Queue(), asyncio.Queue()
+    a, b = Viewer(), Viewer()
     sess.attach(a, resumed=False)
     assert a.get_nowait()["type"] == "connected"
     assert a.get_nowait() == {"type": "data", "data": "earlier"}
@@ -77,7 +77,7 @@ async def test_reaper_ends_only_long_detached_sessions():
     try:
         idle = mgr.create(shell="/bin/cat")
         watched = mgr.create(shell="/bin/cat")
-        watched.attach(asyncio.Queue(), resumed=False)
+        watched.attach(Viewer(), resumed=False)
         idle.detached_at -= 120  # detached two minutes ago
         assert await mgr.reap_detached(60) == 1
         assert mgr.get(idle.id) is None and mgr.get(watched.id) is not None
@@ -109,7 +109,7 @@ async def test_a_resumed_viewer_nudges_the_size_so_tuis_repaint():
     pty = _SizePty()
     sess = Session("s", pty)
     sess._emit("\x1b[?1049h")  # vim / htop / a TUI agent is up (alternate screen)
-    sess.attach(asyncio.Queue(), resumed=True)
+    sess.attach(Viewer(), resumed=True)
     sess.resize(100, 30)
     await asyncio.sleep(0.15)
     # two changes → SIGWINCH even though the final size is unchanged
@@ -122,7 +122,7 @@ async def test_a_resume_at_a_plain_prompt_does_not_nudge():
     pty = _SizePty()
     sess = Session("s", pty)
     sess._emit("user@host ~ % ")
-    sess.attach(asyncio.Queue(), resumed=True)
+    sess.attach(Viewer(), resumed=True)
     sess.resize(100, 30)
     await asyncio.sleep(0.1)
     assert pty.sizes == [(100, 30)]  # no extra SIGWINCH → no reprinted prompt
@@ -131,7 +131,7 @@ async def test_a_resume_at_a_plain_prompt_does_not_nudge():
 async def test_a_fresh_viewer_does_not_nudge():
     pty = _SizePty()
     sess = Session("s", pty)
-    sess.attach(asyncio.Queue(), resumed=False)
+    sess.attach(Viewer(), resumed=False)
     sess.resize(100, 30)
     await asyncio.sleep(0.1)
     assert pty.sizes == [(100, 30)]
@@ -155,7 +155,7 @@ async def test_a_slow_viewer_applies_backpressure_to_the_pty():
 
     pty = _EndlessPty()
     sess = Session("s", pty)
-    q = asyncio.Queue()
+    q = Viewer()
     sess.attach(q, resumed=False)
     sess.start_pump(lambda _s: None)
     try:
@@ -188,9 +188,42 @@ def test_connected_carries_the_cwd_notice_on_a_fresh_attach_only():
     pty = _FakePty([])
     pty.cwd_notice = "Starting directory '~/nope' not found — started in /home/x"
     sess = Session("s", pty)
-    q = asyncio.Queue()
+    q = Viewer()
     sess.attach(q, resumed=False)
     assert q.get_nowait()["notice"] == pty.cwd_notice
-    q2 = asyncio.Queue()
+    q2 = Viewer()
     sess.attach(q2, resumed=True)
     assert "notice" not in q2.get_nowait()
+
+
+async def test_a_wrapped_resume_rebuilds_the_screen_and_keeps_the_latest_size():
+    pty = _SizePty()
+    sess = Session("s", pty, buffer_chars=1024)
+    sess._emit("x" * 1050 + "\nresume\x1b[?10")
+    sess._emit("49h")
+    viewer = Viewer(binary=True)
+    sess.attach(viewer, resumed=True, offset=1)
+    start = viewer.get_nowait()
+    assert not start.get("continued") and start["offset"] == 1051
+    assert viewer.get_nowait()["data"] == b"resume\x1b[?1049h"
+    sess.resize(80, 24)
+    sess.resize(120, 35)
+    await asyncio.sleep(0.1)
+    assert pty.sizes == [(80, 23), (120, 35)]
+
+
+async def test_reattaching_while_another_expired_shell_is_closing_saves_the_session():
+    mgr = SessionManager()
+    try:
+        first = mgr.create(shell="/bin/cat")
+        returning = mgr.create(shell="/bin/cat")
+        first.detached_at -= 1801
+        returning.detached_at -= 1801
+        # The first close yields to the event loop while it waits for the child.
+        task = asyncio.create_task(mgr.reap_detached(1800))
+        await asyncio.sleep(0)
+        returning.attach(Viewer(), resumed=True)
+        assert await task == 1
+        assert mgr.list() == [returning]
+    finally:
+        await mgr.close_all()

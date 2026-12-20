@@ -21,6 +21,7 @@ child, the child waits on the loop (terminal-plugin#20 — a member frozen until
 from __future__ import annotations
 
 import asyncio
+import codecs
 import concurrent.futures
 import errno
 import logging
@@ -30,6 +31,7 @@ import signal
 import struct
 import sys
 import threading
+import time
 from collections import deque
 from collections.abc import Callable
 
@@ -139,6 +141,7 @@ def default_shell() -> str:
 
 log = logging.getLogger("protoagent.plugins.terminal")
 
+WRITER_IDLE_SECONDS = 30.0
 WRITE_CHUNK = 1024  # bytes per write syscall — small, so a stall is noticed between chunks
 MAX_PENDING_INPUT = 4 << 20  # queued-but-unwritten input per session before keystrokes drop
 _POLL = 0.2  # seconds the writer thread waits for the PTY to accept input before rechecking
@@ -235,9 +238,11 @@ class InputWriter:
     def _run(self) -> None:
         while True:
             with self._cond:
-                while not self._queue and not self._closed:
-                    self._cond.wait()
-                if self._closed:
+                # A detached or idle shell needs only its reader. Retire under
+                # the submit lock so the next keystroke can always start a writer.
+                self._cond.wait_for(lambda: self._closed or self._queue, timeout=WRITER_IDLE_SECONDS)
+                if self._closed or not self._queue:
+                    self._thread = None
                     return
                 item = self._queue[0]
             err = self._feed(item)
@@ -259,6 +264,7 @@ class InputWriter:
                 _fail(item, PtyError("cancelled"))
             elif item.done is not None and not item.done.done():
                 item.done.set_result(item.written)
+            del item  # do not pin the last paste while waiting for more input
 
     def _feed(self, item: _Input) -> Exception | None:
         """Write one item, chunk by chunk. None on success or cancel; the error when the
@@ -387,14 +393,34 @@ class PtySession:
             return b""
 
     def _blocking_read(self, n: int) -> bytes:
+        # A busy macOS PTY often returns only 1 KiB per read. Drain ready bytes on
+        # this worker in one trip through asyncio. Give bulk writes one millisecond
+        # to refill the PTY. Never wait on a short first read (interactive echo).
+        fd = self._fd
+        if fd is None:
+            return b""
+        chunks = []
         try:
-            return os.read(self._fd, n)
+            first = os.read(fd, n)
+            if len(first) < 1000 or len(first) == n:
+                return first
+            chunks.append(first)
+            n -= len(first)
+            ready = select.poll()
+            ready.register(fd, select.POLLIN)
+            deadline = time.monotonic() + 0.001
+            while n and ready.poll(1 if time.monotonic() < deadline else 0) and self._fd == fd:
+                chunk = os.read(fd, n)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                n -= len(chunk)
         except OSError as exc:
             # On Linux the PTY master read raises EIO (not EOF) once the child exits; EAGAIN/
             # EBADF mean aclose() has taken the fd over (drain → close) — the session is over.
-            if exc.errno in (errno.EIO, errno.EAGAIN, errno.EBADF):
-                return b""
-            raise
+            if exc.errno not in (errno.EIO, errno.EAGAIN, errno.EBADF):
+                raise
+        return b"".join(chunks)
 
     def write(self, data: str | bytes) -> None:
         """Send keystrokes/paste to the shell. Never blocks: the bytes are queued for the
@@ -575,10 +601,11 @@ class WinPtySession:
         proc = self._proc
         if proc is None:
             raise PtyError("the terminal is closed")
-        # Decode leniently per chunk: a UTF-8 sequence split at a chunk edge degrades to
-        # U+FFFD rather than failing; WRITE_CHUNK is far above a typed line.
-        proc.write(chunk.decode("utf-8", "replace"))
-        return len(chunk)
+        # pywinpty takes text. Leave an incomplete UTF-8 suffix for the next
+        # write, which starts at the number of bytes we actually consumed.
+        text, used = codecs.utf_8_decode(chunk, "replace", len(chunk) < WRITE_CHUNK)
+        proc.write(text)
+        return used
 
     def start(self) -> None:
         try:
