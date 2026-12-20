@@ -141,6 +141,7 @@ def default_shell() -> str:
 
 log = logging.getLogger("protoagent.plugins.terminal")
 
+WRITER_IDLE_SECONDS = 30.0
 WRITE_CHUNK = 1024  # bytes per write syscall — small, so a stall is noticed between chunks
 MAX_PENDING_INPUT = 4 << 20  # queued-but-unwritten input per session before keystrokes drop
 _POLL = 0.2  # seconds the writer thread waits for the PTY to accept input before rechecking
@@ -239,7 +240,7 @@ class InputWriter:
             with self._cond:
                 # A detached or idle shell needs only its reader. Retire under
                 # the submit lock so the next keystroke can always start a writer.
-                self._cond.wait_for(lambda: self._closed or self._queue, timeout=30)
+                self._cond.wait_for(lambda: self._closed or self._queue, timeout=WRITER_IDLE_SECONDS)
                 if self._closed or not self._queue:
                     self._thread = None
                     return

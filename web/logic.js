@@ -252,3 +252,8 @@ export function createOutputSink(write, acknowledge) {
     write(chunk, () => acknowledge(bytes));
   };
 }
+
+// The server owns shell lifetime. The host must be free to unmount a dismissed view.
+export const terminalSubscription = () => ({
+  type: "protoagent:subscribe", patterns: ["terminal.#"], background: false,
+});

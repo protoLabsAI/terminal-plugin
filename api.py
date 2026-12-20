@@ -29,11 +29,15 @@ Control frames are JSON. An auth request with output="binary-v1" opts into UTF-8
 binary output and cumulative {type:"ack", bytes} for this connection. An optional
 offset is the session byte cursor already held by this xterm. The connected frame
 gives the starting offset and continued=true when its existing state is usable.
-Legacy clients keep the original JSON protocol:
-  client → server: {auth, ticket|token, session?, cols?, rows?, cwd_from?} · {input, data} ·
-                   {resize, cols, rows} · {ping} · {focus} · {close}
-  server → client: {connected, session, shell, cwd, resumed} · {data, data} ·
-                   {exit, exitCode} · {detached, reason} · {error, message} · {pong}
+The optional launch ID lets a remounted view recover a shell created before the
+original view received its session ID. It never replaces authentication.
+
+Frame types and fields (legacy clients still receive JSON data):
+  client → server: {auth, ticket|token, session?, launch?, output?, offset?, cols?, rows?, cwd_from?}
+                   {ack, bytes} · {input, data} · {resize, cols, rows} · {ping} · {focus} · {close}
+  server → client: {connected, session, shell, cwd, resumed, output?, offset?, continued?, name, origin, label, notice?}
+                   binary UTF-8 bytes or {data, data} · {exit, exitCode, error?}
+                   {detached, reason} · {error, message} · {pong}
 """
 
 from __future__ import annotations
@@ -435,7 +439,7 @@ async def _bridge(ws, hello: dict, conf) -> None:
         still_ours = sess.detach(queue)
         # Re-read keep-alive NOW, not at connect: a Settings change made while this tab
         # was open must govern what its disconnect does.
-        if still_ours and (killed or not conf()["keep_alive_minutes"]):
+        if still_ours and (killed or sess.expired(time.monotonic(), conf()["keep_alive_minutes"] * 60)):
             await MANAGER.close(sess.id)
         await _safe_close(ws)
 

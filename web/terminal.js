@@ -8,7 +8,7 @@
 // the view can unmount entirely, restore its saved layout and reattach on reopen.
 // An in-place reconnect only needs the missing bytes. Closing a pane or tab ends its shells.
 
-import { keyAction, buildTheme, tabLabel, clampFont, authCredential, createUpgradeQueue, createOutputSink } from "./logic.js";
+import { terminalSubscription, keyAction, buildTheme, tabLabel, clampFont, authCredential, createUpgradeQueue, createOutputSink } from "./logic.js";
 import { leaf, panesOf, split, remove, neighbor, resize, mapPanes, validate } from "./layout.js";
 
 const IS_MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent || "");
@@ -806,7 +806,7 @@ export function boot({ kit, BASE, CFG, xt }) {
 
   // The server owns shell lifetime. Let the host remove this iframe when
   // dismissed, including when a previous version opted into background delivery.
-  const subscribe = () => post({ type: "protoagent:subscribe", patterns: ["terminal.#"], background: false });
+  const subscribe = () => post(terminalSubscription());
 
   // ── wiring ────────────────────────────────────────────────────────────────────
   const focusKey = IS_MAC ? "⌘⇧Enter" : "Ctrl+Shift+Enter";

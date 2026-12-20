@@ -2,7 +2,7 @@
 // tests/test_js.py when node is on PATH).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createOutputSink, comboOf, keyAction, buildTheme, contrast, tabLabel, clampFont, hex, mix } from "../../web/logic.js";
+import { terminalSubscription, createOutputSink, comboOf, keyAction, buildTheme, contrast, tabLabel, clampFont, hex, mix } from "../../web/logic.js";
 
 const ev = (key, mods = {}) => ({ key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...mods });
 const MAC = true, LINUX = false;
@@ -165,4 +165,10 @@ test("output credit follows parsing, even with several writes outstanding", () =
   assert.deepEqual(acks, [32769]);
   callbacks[1]();
   assert.deepEqual(acks, [32769, 65537]);
+});
+
+test("the terminal subscription releases the iframe on dismissal", () => {
+  assert.deepEqual(terminalSubscription(), {
+    type: "protoagent:subscribe", patterns: ["terminal.#"], background: false,
+  });
 });

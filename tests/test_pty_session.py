@@ -331,3 +331,37 @@ def test_display_path_is_home_relative():
     assert display_path(home + "/./dev//app") == "~/dev/app"
     assert display_path(home + "/dev/../dev/app") == "~/dev/app"
     assert display_path(home + "/.") == "~"
+
+
+async def test_first_keystroke_after_idle_writer_retirement_reaches_the_same_pty(monkeypatch):
+    from terminal import pty_session
+
+    monkeypatch.setattr(pty_session, "WRITER_IDLE_SECONDS", 0.02)
+    s = PtySession(shell="/bin/cat")
+    s.start()
+    try:
+        await s.send("first\n")
+        async with asyncio.timeout(5):
+            while s._writer._thread is not None:
+                await asyncio.sleep(0.01)
+        s.write("second\n")
+        assert b"second" in await _read_until(s, "second")
+    finally:
+        await s.aclose()
+
+
+async def test_batched_reads_preserve_a_burst_through_eof(tmp_path):
+    shell = tmp_path / "burst"
+    shell.write_text("#!/bin/sh\nhead -c 200000 /dev/zero\nprintf done\n")
+    shell.chmod(0o755)
+    s = PtySession(shell=str(shell))
+    s.start()
+    try:
+        data = bytearray()
+        async with asyncio.timeout(10):
+            while chunk := await s.read(8192):
+                assert len(chunk) <= 8192
+                data.extend(chunk)
+        assert data == bytes(200000) + b"done"
+    finally:
+        await s.aclose()

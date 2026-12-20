@@ -380,6 +380,22 @@ def test_keep_alive_zero_ends_the_shell_on_disconnect(client, _fresh_manager):
     assert _fresh_manager.get(sid) is None
 
 
+def test_disconnect_with_zero_keep_alive_waits_for_active_tool(client, _fresh_manager):
+    c = client({"shell": "/bin/cat", "keep_alive_minutes": 0})
+    with c.websocket_connect("/plugins/terminal/ws") as ws:
+        sid = _auth(ws)["session"]
+        sess = _fresh_manager.get(sid)
+        with sess.tool_use():
+            ws.close()
+            for _ in range(100):
+                if not sess.attached:
+                    break
+                c.portal.call(_sleep, 0.02)
+            assert not sess.attached
+            assert _fresh_manager.get(sid) is sess
+    assert c.portal.call(_fresh_manager.reap_detached, 0) == 1
+
+
 def test_keep_alive_is_read_at_disconnect_not_at_connect(client, _fresh_manager):
     cfg = {"shell": "/bin/cat", "keep_alive_minutes": 30}
     c = client(lambda: cfg)

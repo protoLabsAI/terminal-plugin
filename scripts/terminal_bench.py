@@ -51,7 +51,10 @@ def measure():
 
 if __name__ == "__main__":
     report = json.dumps(measure())
+    print(report, flush=True)
     if len(sys.argv) > 1:
-        with Path(sys.argv[1]).open("x") as f:
-            f.write(report)
-    print(report)
+        try:
+            with Path(sys.argv[1]).open("x") as f:
+                f.write(report)
+        except OSError as exc:
+            sys.exit(f"Results printed above. Could not save report: {exc}")

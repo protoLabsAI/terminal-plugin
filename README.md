@@ -106,8 +106,13 @@ tab to close it; double-click to rename it.
 Set **Settings ▸ Plugins ▸ Terminal ▸ Keep detached shells (minutes)** to a value
 from 1 to 10,080 (seven days). The default is 30. Zero ends the shell on disconnect,
 including when switching away. The server checks for expired sessions every 30
-seconds. Quitting the server ends all shells. If a shell exits, press any key in
-its pane for a new one.
+seconds. A targeted agent read or run keeps a detached session alive until the
+call ends, then restarts the idle countdown. Listing tabs and passive output
+do not extend it. Even at zero, a tool-created tab gets 30 seconds to attach
+after its last use before the next cleanup can remove it. If you disconnect
+during a tool call at zero, cleanup runs on the first tick after the call ends.
+Quitting the server ends all shells. If a shell exits, press any key in its
+pane for a new one.
 
 While detached, each shell and its jobs still consume resources and count toward
 the session limit (12 by default). The server keeps a bounded output history and

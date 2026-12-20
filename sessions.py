@@ -28,6 +28,7 @@ import logging
 import secrets
 import time
 from collections import deque
+from contextlib import contextmanager
 
 from .pty_session import display_path, open_session
 from .textutil import alt_screen_after
@@ -114,6 +115,7 @@ class Session:
         # Opened by a tool while no view held it: the next view to load (or the live one,
         # via the session_opened event) should add a tab for it. Cleared on first attach.
         self.pending_adopt = pending_adopt
+        self._tool_users = 0
         self.focused_at = 0.0  # monotonic time a view last showed this tab (0 = never)
         self.emitted = 0  # total chars ever emitted — a cursor for "output since X"
         self._emitted_bytes = 0  # UTF-8 cursor for incremental socket resumption
@@ -338,6 +340,26 @@ class Session:
         self.detached_at = time.monotonic()
         return True
 
+    @contextmanager
+    def tool_use(self):
+        """Keep the session alive through a targeted tool call, even if the view
+        disappears mid-call. Count overlapping reads and runs independently."""
+        self._tool_users += 1
+        try:
+            yield
+        finally:
+            self._tool_users -= 1
+            if not self.attached:
+                self.detached_at = time.monotonic()
+
+    def expired(self, now: float, keep_alive: float) -> bool:
+        if self.attached or self._tool_users or self.detached_at is None:
+            return False
+        # Zero means close on disconnect. A tool-created tab awaiting its
+        # FIRST connection still needs a bounded window for the view to load.
+        ttl = 30.0 if self.pending_adopt and keep_alive == 0 else keep_alive
+        return now - self.detached_at >= ttl
+
     # ── input ────────────────────────────────────────────────────────────────────
     def write(self, data) -> None:
         """Keystrokes from a viewer — queued, never blocks the loop."""
@@ -463,7 +485,7 @@ class SessionManager:
         for sess in list(self._sessions.values()):
             # An earlier close can await process shutdown for seconds. Recheck
             # ownership immediately before each close so a reattach always wins.
-            if self.get(sess.id) is not sess or sess.detached_at is None or now - sess.detached_at < keep_alive:
+            if self.get(sess.id) is not sess or not sess.expired(now, keep_alive):
                 continue
             log.info("[terminal] reaping detached session %s", sess.id)
             await self.close(sess.id)

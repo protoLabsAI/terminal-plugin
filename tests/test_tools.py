@@ -265,3 +265,25 @@ async def test_access_is_read_live(t, mgr, cfg):
     assert "agent access" in await t["terminal_list"].ainvoke({})
     cfg["agent_access"] = "read"  # a Settings change — no reload
     assert "agent access" not in await t["terminal_list"].ainvoke({})
+
+
+async def test_detached_expiry_counts_from_last_tool_use_and_never_interrupts_a_run(t, mgr):
+    try:
+        run = asyncio.create_task(t["terminal_run"].ainvoke({"command": "echo live_shell", "wait_seconds": 5}))
+        async with asyncio.timeout(5):
+            while mgr.agent_session() is None and not run.done():
+                await asyncio.sleep(0.01)
+        sess = mgr.agent_session()
+        assert sess is not None
+        sess.detached_at -= 1801
+        assert await mgr.reap_detached(0) == 0  # in use, even without a viewer
+        assert "finished" in await run
+        assert await mgr.reap_detached(1800) == 0
+        assert await mgr.reap_detached(0) == 0  # give a newly opened tab time to attach
+        sess.detached_at -= 1801
+        assert "live_shell" in await t["terminal_read"].ainvoke({"session": "agent"})
+        assert await mgr.reap_detached(1800) == 0
+        sess.detached_at -= 1801
+        assert await mgr.reap_detached(1800) == 1  # no activity, no indefinite retention
+    finally:
+        await mgr.close_all()

@@ -94,3 +94,18 @@ def test_websocket_bridge_end_to_end(monkeypatch):
             assert "bridge_win_ok" in got
             ws.send_json({"type": "close"})
         c.portal.call(mgr.close_all)
+
+
+async def test_unicode_split_across_writer_chunks_reaches_cmd_intact(monkeypatch):
+    from terminal import pty_session
+
+    # Split the two-byte é after the first byte without relying on long console lines.
+    monkeypatch.setattr(pty_session, "WRITE_CHUNK", 8)
+    sess = pty_session.WinPtySession(shell="cmd.exe", cols=100, rows=30)
+    sess.start()
+    try:
+        await sess.send("echo 12é34_done\r\n")
+        out = await _read_until(sess, "_done")
+        assert "12é34_done" in out
+    finally:
+        await sess.aclose()
