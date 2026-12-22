@@ -24,6 +24,12 @@ import asyncio
 import os
 import shlex
 import time
+from typing import Annotated, Any
+
+try:
+    from langgraph.prebuilt import InjectedState
+except ImportError:  # Keep state hidden even when running without LangGraph.
+    from langchain_core.tools import InjectedToolArg as InjectedState
 
 from .procinfo import command_name, cwd_of
 from .pty_session import PtyError, PtyWriteTimeout
@@ -161,7 +167,13 @@ def build_tools(registry, conf):
         return head + "\n\n" + (_clip(body) or "(no output yet)")
 
     @tool
-    async def terminal_run(command: str, session: str = "agent", cwd: str = "", wait_seconds: float = 30) -> str:
+    async def terminal_run(
+        command: str,
+        session: str = "agent",
+        cwd: str = "",
+        wait_seconds: float = 30,
+        state: Annotated[Any, InjectedState] = None,
+    ) -> str:
         """Run a shell command VISIBLY in one of the operator's terminal tabs and return
         its output. Prefer this over a hidden shell when the operator should see or keep
         the result (a dev server, tests, a build, anything long-running or interactive).
@@ -200,9 +212,9 @@ def build_tools(registry, conf):
             return f"Couldn't start a shell: {exc}"
 
         with sess.tool_use():
-            return await _run_in_session(sess, command, cwd, wait_seconds)
+            return await _run_in_session(sess, command, cwd, wait_seconds, state)
 
-    async def _run_in_session(sess, command, cwd, wait_seconds):
+    async def _run_in_session(sess, command, cwd, wait_seconds, state):
         await _settle(sess)
         # Read the tab's foreground state OFF the loop with a hard bound: a probe that
         # can't be read in time must refuse, never type blind into a possibly-wedged tab.
@@ -221,6 +233,13 @@ def build_tools(registry, conf):
             )
         line = f"cd {shlex.quote(os.path.expanduser(cwd))} && {command}" if cwd else command
         start = sess.emitted
+        # Shell writes bypass the turn's undo journal. Flag only after the foreground checks.
+        try:
+            from tools.turn_undo import note_unrecorded
+
+            note_unrecorded(state, "terminal_run")
+        except Exception:  # noqa: BLE001 — older cores lack the journal; errors mustn't prevent typing
+            pass
         try:
             # Off-loop and bounded: a tab that has stopped reading its input must fail the
             # call, never stall it (or, before #20, the whole server's event loop).
