@@ -6,8 +6,11 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import os
+import sys
 import threading
 import time
+from types import ModuleType
+from unittest.mock import Mock
 
 import pytest
 
@@ -34,6 +37,14 @@ def t(registry, cfg, mgr):
     return {x.name: x for x in tools.build_tools(registry, lambda: api.resolve(cfg))}
 
 
+@pytest.fixture
+def note_unrecorded(monkeypatch):
+    undo = ModuleType("tools.turn_undo")
+    undo.note_unrecorded = Mock()
+    monkeypatch.setitem(sys.modules, "tools.turn_undo", undo)
+    return undo.note_unrecorded
+
+
 def test_the_four_tools_are_registered(registry):
     import terminal
 
@@ -41,6 +52,57 @@ def test_the_four_tools_are_registered(registry):
     names = {getattr(x, "name", "") for x in registry.tools}
     assert {"terminal_list", "terminal_read", "terminal_run", "terminal_open"} <= names
     assert "/api/plugins/terminal" in registry.routers  # the gated session list
+
+
+def test_run_hides_injected_state_from_the_model(t):
+    schema = t["terminal_run"].tool_call_schema.model_json_schema()
+    assert set(schema["properties"]) == {"command", "session", "cwd", "wait_seconds"}
+
+
+async def test_run_marks_the_turn_before_sending(t, mgr, monkeypatch, note_unrecorded):
+    state = {"turn": "current"}
+    sess = mgr.create(shell="/bin/sh", origin="agent")
+    send = sess.send
+
+    async def checked_send(data, timeout):
+        note_unrecorded.assert_called_once_with(state, "terminal_run")
+        assert note_unrecorded.call_args.args[0] is state
+        return await send(data, timeout)
+
+    monkeypatch.setattr(sess, "send", checked_send)
+    try:
+        out = await t["terminal_run"].ainvoke({"command": "echo $((20 + 22))", "state": state})
+        assert "42" in out
+        note_unrecorded.assert_called_once_with(state, "terminal_run")
+    finally:
+        await mgr.close_all()
+
+
+@pytest.mark.parametrize("failure", ["missing", "raises"])
+async def test_run_still_returns_output_when_undo_is_unavailable(t, mgr, monkeypatch, note_unrecorded, failure):
+    if failure == "missing":
+        monkeypatch.setitem(sys.modules, "tools.turn_undo", None)
+    else:
+        note_unrecorded.side_effect = RuntimeError("journal unavailable")
+    try:
+        out = await t["terminal_run"].ainvoke({"command": "echo $((20 + 22))", "state": {}})
+        assert "42" in out and "finished" in out
+        if failure == "raises":
+            note_unrecorded.assert_called_once_with({}, "terminal_run")
+    finally:
+        await mgr.close_all()
+
+
+async def test_other_tools_and_unsent_commands_leave_the_turn_alone(t, mgr, note_unrecorded):
+    try:
+        assert "Opened terminal" in await t["terminal_open"].ainvoke({})
+        assert "Open terminals" in await t["terminal_list"].ainvoke({})
+        assert "Terminal " in await t["terminal_read"].ainvoke({})
+        assert "Nothing to run" in await t["terminal_run"].ainvoke({"command": " "})
+        assert "No open terminal" in await t["terminal_run"].ainvoke({"command": "echo hi", "session": "missing"})
+        note_unrecorded.assert_not_called()
+    finally:
+        await mgr.close_all()
 
 
 async def test_run_opens_the_agent_tab_and_returns_output(t, mgr, registry):
@@ -67,13 +129,15 @@ async def test_run_waits_for_a_real_program_to_finish(t, mgr):
         await mgr.close_all()
 
 
-async def test_run_returns_early_for_a_long_running_command(t, mgr):
+async def test_run_returns_early_for_a_long_running_command(t, mgr, note_unrecorded):
     try:
         out = await t["terminal_run"].ainvoke({"command": "echo started_srv; sleep 30", "wait_seconds": 1.5})
         assert "started_srv" in out and "still running" in out
         # …and refuses to type into the tab while that program holds it
+        note_unrecorded.reset_mock()
         busy = await t["terminal_run"].ainvoke({"command": "echo nope", "wait_seconds": 2})
         assert "busy running" in busy and "sleep" in busy
+        note_unrecorded.assert_not_called()
     finally:
         await mgr.close_all()
 
@@ -242,7 +306,7 @@ async def test_open_brings_the_terminal_view_up(t, mgr, registry, tmp_path):
 
 
 @pytest.mark.parametrize("level,allowed", [("off", set()), ("read", {"terminal_list", "terminal_read"})])
-async def test_agent_access_gates_the_tools(t, mgr, cfg, level, allowed):
+async def test_agent_access_gates_the_tools(t, mgr, cfg, level, allowed, note_unrecorded):
     cfg["agent_access"] = level
     try:
         calls = {
@@ -256,6 +320,7 @@ async def test_agent_access_gates_the_tools(t, mgr, cfg, level, allowed):
             refused = "agent access" in out
             assert refused is (name not in allowed), (name, out)
         assert mgr.list() == []  # nothing was spawned
+        note_unrecorded.assert_not_called()
     finally:
         await mgr.close_all()
 
