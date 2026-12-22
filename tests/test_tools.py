@@ -59,6 +59,32 @@ def test_run_hides_injected_state_from_the_model(t):
     assert set(schema["properties"]) == {"command", "session", "cwd", "wait_seconds"}
 
 
+def test_run_hides_langgraph_injected_state_from_the_model(registry, cfg, monkeypatch):
+    """With LangGraph present (the host), `state` is annotated with its InjectedState —
+    still hidden from the model. Loads a fresh copy of tools.py so the shared module is
+    untouched; the stub mirrors LangGraph, whose InjectedState subclasses InjectedToolArg."""
+    import importlib.util
+
+    from langchain_core.tools import InjectedToolArg
+
+    class InjectedState(InjectedToolArg):
+        pass
+
+    prebuilt = ModuleType("langgraph.prebuilt")
+    prebuilt.InjectedState = InjectedState
+    monkeypatch.setitem(sys.modules, "langgraph", ModuleType("langgraph"))
+    monkeypatch.setitem(sys.modules, "langgraph.prebuilt", prebuilt)
+    spec = importlib.util.spec_from_file_location("terminal._tools_with_langgraph", tools.__file__)
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    assert fresh.InjectedState is InjectedState
+
+    run = {x.name: x for x in fresh.build_tools(registry, lambda: api.resolve(cfg))}["terminal_run"]
+    schema = run.tool_call_schema.model_json_schema()
+    assert set(schema["properties"]) == {"command", "session", "cwd", "wait_seconds"}
+    assert "state" in run.get_input_schema().model_fields  # still accepted when injected
+
+
 async def test_run_marks_the_turn_before_sending(t, mgr, monkeypatch, note_unrecorded):
     state = {"turn": "current"}
     sess = mgr.create(shell="/bin/sh", origin="agent")
