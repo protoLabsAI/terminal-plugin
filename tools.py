@@ -33,6 +33,7 @@ except ImportError:  # Keep state hidden even when running without LangGraph.
 
 from .procinfo import command_name, cwd_of
 from .pty_session import PtyError, PtyWriteTimeout
+from .api import access_level
 from .sessions import MANAGER, SessionLimitError
 from .textutil import clean, tail_lines
 
@@ -42,12 +43,9 @@ TYPE_TIMEOUT = 10.0  # seconds the tab may take to accept the typed command line
 BUSY_PROBE_TIMEOUT = 0.5  # hard bound on one off-loop foreground-state probe; over it = unknown
 WAIT_MARGIN = 1.5  # terminal_run's wait can never overrun wait_seconds by more than this
 
-ACCESS_LEVELS = ("off", "read", "run")
-
 
 def _access(conf) -> str:
-    level = str(conf().get("agent_access", "run") or "run").lower()
-    return level if level in ACCESS_LEVELS else "run"
+    return access_level(conf().get("agent_access"))
 
 
 def _refuse(level_needed: str, level: str) -> str:

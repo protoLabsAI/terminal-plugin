@@ -126,11 +126,19 @@ and open searches may be gone.
 
 ## Security — read this before enabling
 
-A terminal is **interactive shell access on the host**. This plugin:
+A terminal is **interactive shell access on the host**.
+
+**Your agent can use it too.** By default it can read your tabs and run commands in its own
+**Agent** tab as you, with no approval step. Change **Settings ▸ Plugins ▸ Terminal ▸ Agent
+access** to **read** (look only) or **off**. Before v0.11.2, **off** could leave the agent with
+full access; update if you rely on it.
+
+This plugin:
 
 - **Enabled by default** — once installed it's on. That's safe because the WebSocket
   is bearer-gated (below) and protoAgent only binds a non-loopback interface when a
-  token is set, so an un-gated shell is always loopback-local. Disable it explicitly
+  token is set, so an un-gated shell stays on your computer unless you override that with
+  `PROTOAGENT_ALLOW_OPEN=1`. Disable it explicitly
   (`plugins.disabled: [terminal]`) if you don't want a terminal.
 - **Gates the WebSocket on the operator bearer, via a single-use ticket.** Before each
   connect the page calls `POST /api/plugins/terminal/ticket` — an ordinary HTTP route on

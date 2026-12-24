@@ -202,6 +202,18 @@ def _num(value, default, lo, hi, *, allow_float=False):
     return max(lo, min(hi, n))
 
 
+def access_level(value) -> str:
+    """The agent's access. Unset means the default; anything unrecognised means "off".
+
+    ``agent_access: off`` without quotes is the YAML boolean False, and protoAgent up to
+    0.274.1 also saved it that way from Settings. This used to fall back to "run", so turning
+    access off left the agent able to run commands."""
+    if value is None or value == "":
+        return DEFAULTS["agent_access"]
+    level = str(value).strip().lower()
+    return level if level in AGENT_ACCESS else "off"
+
+
 def resolve(cfg: dict | None) -> dict:
     """The effective config: defaults, overlaid with the set (non-blank) values, with
     the numbers clamped to sane ranges."""
@@ -224,7 +236,7 @@ def resolve(cfg: dict | None) -> dict:
         "cursor_style": raw["cursor_style"] if raw["cursor_style"] in CURSOR_STYLES else DEFAULTS["cursor_style"],
         "option_as_meta": _bool(raw["option_as_meta"]),
         "copy_on_select": _bool(raw["copy_on_select"]),
-        "agent_access": raw["agent_access"] if raw["agent_access"] in AGENT_ACCESS else DEFAULTS["agent_access"],
+        "agent_access": access_level(raw["agent_access"]),
     }
 
 
