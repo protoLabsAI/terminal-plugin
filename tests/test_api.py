@@ -796,3 +796,16 @@ def test_dismiss_before_connected_recovers_one_shell_and_releases_old_viewers(cl
     original.detached_at -= 1801
     assert c.portal.call(_fresh_manager.reap_detached, 1800) == 1
     assert original.pty.poll() is not None
+
+
+@pytest.mark.parametrize(
+    "value,level",
+    [(None, "run"), ("", "run"), ("run", "run"), ("READ", "read"), ("off", "off"), (False, "off"), ("typo", "off")],
+)
+def test_agent_access_is_off_unless_it_is_unset_or_a_known_level(value, level):
+    assert api.resolve({"agent_access": value})["agent_access"] == level
+
+
+def test_unquoted_off_in_the_config_file_turns_access_off():
+    yaml = pytest.importorskip("yaml")
+    assert api.resolve(yaml.safe_load("agent_access: off"))["agent_access"] == "off"

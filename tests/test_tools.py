@@ -331,7 +331,11 @@ async def test_open_brings_the_terminal_view_up(t, mgr, registry, tmp_path):
         await mgr.close_all()
 
 
-@pytest.mark.parametrize("level,allowed", [("off", set()), ("read", {"terminal_list", "terminal_read"})])
+# False is what an unquoted `agent_access: off` loads as; anything unknown must close, not open.
+@pytest.mark.parametrize(
+    "level,allowed",
+    [("off", set()), (False, set()), ("none", set()), (True, set()), ("read", {"terminal_list", "terminal_read"})],
+)
 async def test_agent_access_gates_the_tools(t, mgr, cfg, level, allowed, note_unrecorded):
     cfg["agent_access"] = level
     try:
